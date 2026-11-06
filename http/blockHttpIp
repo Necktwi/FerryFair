@@ -1,4 +1,8 @@
 #!/bin/bash
 
 echo "Blocking $1"
-nft add rule ip ffWall ffin ip saddr $1 drop
+if [ "$(uname)" == "Darwin" ]; then
+    pfctl -a com.ferryfair -t ffWall_blocked -T add $1
+else
+    nft add rule ip ffWall ffin ip saddr $1 drop
+fi

@@ -19,6 +19,11 @@ ifeq ($(BTYPE),debug)
 #	DBGF=-g -O0
 endif
 
+LDFLAGS_EXTRA=-Wl,-unresolved-symbols=ignore-in-shared-libs
+ifeq ($(OS),macOS)
+	LDFLAGS_EXTRA=-lepoll-shim
+endif
+
 https: ${BD}https htmlParser.cpp
 	@echo "built $(word 1, $^)"
 
@@ -28,7 +33,7 @@ ${BD}spatialSearch.o ${BD}htmlParser.o
 	-Wno-unqualified-std-cast-call -I${FFJINC}${BD} -I${FFJINC} -I${FFLINC} \
 	-I${FBINC} -I${FFINC} -I.. $^ -o $@ ${DBGL} ${FFJLIB} ${FFLLIB} ${FBLIB} \
 	-lssl -lcrypto -ljpeg -lz -licui18n -licuuc -licudata \
-	-lcurl -Wl,-unresolved-symbols=ignore-in-shared-libs
+	-lcurl ${LDFLAGS_EXTRA}
 
 ${BD}smtpClient.o: smtpClient.cpp smtpClient.h
 	${TCPP} -c -std=c++23 ${CXXFLAGS} ${DBGF} -D${DBG} -I${FFINC} -I${FBINC} \
@@ -67,7 +72,7 @@ testSpatialSearch: ${BD}spatialSearch.o testSpatialSearch.cpp
 	-Wno-unqualified-std-cast-call -I${FFINC} -I${FFJINC} -I${FFLINC} \
 	-I${FBINC} -I.. $^ -o ${BD}$@ ${DBGL} ${FBLIB} ${FFLLIB} ${FFJLIB} \
 	-lssl -lcrypto -ljpeg -lz -licui18n -licuuc -licudata \
-	-lcurl -Wl,--no-as-needed -Wl,-unresolved-symbols=ignore-in-shared-libs
+	-lcurl ${LDFLAGS_EXTRA}
 
 testHtmlParser: ${BD}htmlParser.o testHtmlParser.cpp
 	${TCPP} -std=c++23 -fPIE ${DBGF} -D${DBG} $^ -o ${BD}$@

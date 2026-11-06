@@ -1,5 +1,9 @@
 #!/bin/bash
 
 echo "Unblocking $1"
-handle=$(nft -a list ruleset | sed -n "/$1/p" | sed 's/.*handle \([0-9]*\)$/\1/')
-nft delete rule ip ffWall ffin handle $handle
+if [ "$(uname)" == "Darwin" ]; then
+    pfctl -a com.ferryfair -t ffWall_blocked -T delete $1
+else
+    handle=$(nft -a list ruleset | sed -n "/$1/p" | sed 's/.*handle \([0-9]*\)$/\1/')
+    nft delete rule ip ffWall ffin handle $handle
+fi

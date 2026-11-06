@@ -1,4 +1,13 @@
 #!/bin/bash
 
-nft add table ip ffWall
-nft add chain ip ffWall ffin { type filter hook input priority 0 \; }
+if [ "$(uname)" == "Darwin" ]; then
+    echo "Initializing pf table for macOS"
+    # Ensure pf is enabled
+    pfctl -E
+    
+    # Create the rule and table in our own anchor
+    (echo 'table <ffWall_blocked> persist'; echo 'block drop in quick from <ffWall_blocked> to any') | pfctl -a com.ferryfair -f -
+else
+    nft add table ip ffWall
+    nft add chain ip ffWall ffin { type filter hook input priority 0 \; }
+fi

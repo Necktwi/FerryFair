@@ -138,7 +138,7 @@ void initFerryFair (Txj& cfg) {
 	if (!wpPrivKe) {
 		flErr(FL, "No webpush private key in"
 				" red/secret.txo/webPush/privateKey");
-		exit -1;
+		exit(-1);
 	}
 	wpPubKe= ffcfg["secret"]["webPush"]["publicKey"];
 	prbs= &ffcfg["rbs"];

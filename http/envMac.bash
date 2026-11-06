@@ -1,10 +1,10 @@
 #!/bin/bash
 export ARCH=${ARCH:-x86_64}
 export OS=${OS:-macOS}
-export BTYPE=${BTYPE:-debug}
+export BTYPE=${BTYPE:-release}
 BDIR="build/${OS}/${ARCH}/${BTYPE}"
 WS="../.."
-export LD_LIBRARY_PATH="$WS/ferrybase/$BDIR:$WS/FFJSON/$BDIR:$WS/logger/$BDIR"
+export DYLD_LIBRARY_PATH="$WS/ferrybase/$BDIR:$WS/FFJSON/$BDIR:$WS/logger/$BDIR"
 export TCPP=${TCPP:-clang++}
 export CXXFLAGS="-isysroot $(xcrun --show-sdk-path)"
 export CXXFLAGS="$CXXFLAGS -I$(xcrun --show-sdk-path)/usr/include"
