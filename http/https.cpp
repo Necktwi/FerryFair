@@ -49,14 +49,16 @@
 #include <mutex>																		 
 #include <sstream>																	 
 
-#include <FFJSON.h>
+#include <Texject.h>
 #include <logger.h>
 #include <myconverters.h>
 #include <FerryTimeStamp.h>
 #include <map>
 #include <mystdlib.h>
+#include <ThreadPool.h>
 #include "https.h"
 #include "ferryfair.h"
+#include "htmlParser.h"
 
 // For OpenSSL thread-safety in multi-threaded applications
 static std::mutex *ssl_mutexes = nullptr;
@@ -66,7 +68,7 @@ ccp txtMime= "text/plain";
 ccp htmlMime= "text/html";
 ccp okStr= "OK";
 atomic<bool> atmcRunning{true};
-map<Txj*, shared_mutex> ffFileMtx;
+map<Txj_*, shared_mutex> ffFileMtx;
 static void lockingFunc (int mode, int n, const char *file, int line) {
 	if (mode & CRYPTO_LOCK) {
 		ssl_mutexes[n].lock();
@@ -88,10 +90,12 @@ static void setupOsslLocking (void) {
 	CRYPTO_set_locking_callback(lockingFunc);
 }
 
-Txj cfg;
+Txj_ cfg;
+HTML_ mdHtml;
 
 int child_exit_status = 0;
 thread_local int tid = 0;
+ThreadPool* tpoolPtr;
 
 //#define hlDbg(str, ...) flDbg(HL, "tid: %d; "str, tid, __VA_ARGS__)
 
@@ -99,7 +103,7 @@ using namespace std;
 
 typedef const char* ccp;
 
-set<Txj*> pFSetToSave;
+set<Txj_*> pFSetToSave;
 mutex setSavMtx;
 atomic<bool> saveTxjStop{0};
 mutex ipTracksMtx;
@@ -198,98 +202,6 @@ string gzipCompress (
 	return compressed;
 }
 
-// ---------------- Thread pool ----------------
-
-ThreadPool::ThreadPool (size_t n) {
-	start(n);
-};
-ThreadPool::~ThreadPool () {
-	stop();
-};
-void ThreadPool::init (size_t n) {
-	if (!started) {
-		start(n);
-		started = true;
-	}
-}
-void ThreadPool::enqueue (function<void(int)> job) {
-	{
-		unique_lock<mutex> lk(mutex_);
-		jobs_.push(move(job));
-	}
-	cv_.notify_one();
-}
-#ifdef _DEBUG
-void ThreadPool::printThrdStats () {
-	char buf[512];
-	char* b = buf;
-	for (int i=0; i<workers_.size(); ++i) {
-		b += sprintf(b, "%d: %d, ", i, isRunning_[i]);
-	}
-	b-=2;
-	*b='\0';
-	flInf(HL, buf);
-}
-#else
-void ThreadPool::printThrdStats () {}
-#endif
-
-void ThreadPool::start (size_t n) {
-	for (size_t i=0; i<n; ++i) {
-		workers_.emplace_back([this,i] () {
-			tid = i;
-			while (true) {
-				function<void(int)> job; {
-					unique_lock<mutex> lk(mutex_);
-					if (jobs_.empty() && !jc) {
-						cvJoin_.notify_all();
-					}
-					cv_.wait(lk, [this] {
-						return stopping_ || !jobs_.empty();
-					});
-					if (stopping_ && jobs_.empty()) {
-						flDbg(HL, "tid: %d, exit", tid);
-						return;
-					}
-					job = move(jobs_.front());
-					jobs_.pop();
-				}
-				try {
-					++jc;
-					isRunning_[tid]=1;
-					job(tid);
-					isRunning_[tid]=0;
-					printThrdStats();
-					--jc;
-				} catch (const exception &e) {
-					flErr(HL, "worker exception: %s", e.what());
-				} catch (...) {
-					flErr(HL, "worker exception: unknown");
-				}
-			}
-		});
-		isRunning_.push_back(0);
-	}
-}
-
-void ThreadPool::stop () {
-	{
-		unique_lock<mutex> lk(mutex_);
-		stopping_ = true;
-	}
-	cv_.notify_all();
-	for(auto &t : workers_)
-		if (t.joinable())
-			t.join();
-}
-void ThreadPool::join () {
-	unique_lock<mutex> lk(mutex_);
-	cvJoin_.wait(lk, [this] {
-		return jobs_.empty();
-	});
-}
-
-ThreadPool* tpoolPtr;
 // ---------------- Utilities ----------------
 // write all bytes to fd
 bool isValidMethod (char* buf) {
@@ -340,11 +252,11 @@ void urlEscape (char* s) {
 
 using crd = function<ssize_t(char*, size_t)>;
 using cwr = function<ssize_t(ccp, size_t)>;
-void parseHost (crd read, Txj& host) {
+void parseHost (crd read, Txj_& host) {
 	char c;
 	string buf;
-	Txj& fqdn = host["fqdn"];
-	Txj& subs = host["subs"];
+	Txj_& fqdn = host["fqdn"];
+	Txj_& subs = host["subs"];
 	subs.init("[]");
 	bool port = false;
 	int ci=0;
@@ -370,7 +282,7 @@ void parseHost (crd read, Txj& host) {
 		}
 	}
 }
-void parseCookie (crd read, Txj& ffCookie) {
+void parseCookie (crd read, Txj_& ffCookie) {
 	char c;
 	string key,value;
 	string* buf = &key;
@@ -410,7 +322,7 @@ void parseCookie (crd read, Txj& ffCookie) {
 	}
 }
 
-void parseAcceptEncoding (crd read, Txj& ffAEnc) {
+void parseAcceptEncoding (crd read, Txj_& ffAEnc) {
 	char c;
 	string enc;
 	while (read(&c, 1)>0) {
@@ -434,7 +346,7 @@ void parseAcceptEncoding (crd read, Txj& ffAEnc) {
 	return;
 }
 
-void parseHTTP (crd read, Txj& ffHttp) {
+void parseHTTP (crd read, Txj_& ffHttp) {
 	unsigned int i= 0;
 	unsigned int pairStartPin= i;
 	char c;
@@ -463,7 +375,7 @@ void parseHTTP (crd read, Txj& ffHttp) {
 					return;
 				}
 				pbuf[r] = '\0';
-				Txj::Blob_ b;
+				Txj_::Blob_ b;
 				b.p = pbuf;
 				b.s = inL+1;
 				flDbg(HL, "body: %.*s", b.s, b.p);
@@ -574,7 +486,7 @@ void parseHTTP (crd read, Txj& ffHttp) {
 					flInfCntnu(HL,"%s: ",buf);
 					tolower((ccp)buf);
 					size_t key = fnv1a(buf);
-					Txj& fvalue = ffHttp[(ccp)buf];
+					Txj_& fvalue = ffHttp[(ccp)buf];
 					switch (key) {
 					case "cookie"_hash:
 						parseCookie(read, fvalue);
@@ -636,7 +548,7 @@ int mkHttpRes (string& res, MkHttpArgs& args) {
 	return -1;
 }
 int mkHttpRes (
-	Txj& ffHttp, ccp body, ccp ctype, int bsz, const int code,
+	Txj_& ffHttp, ccp body, ccp ctype, int bsz, const int code,
 	ccp codeMsg, ccp addlHdrs
 ) {
 	MkHttpArgs& mhArgs= ffHttp["resArgs"];
@@ -654,7 +566,7 @@ int mkHttpRes (
 		flDbg(HL, "1");
 	}
 	string& res= ffHttp["res"];
-	Txj& accEnc= ffHttp["accept-encoding"];
+	Txj_& accEnc= ffHttp["accept-encoding"];
 	if (mhArgs.bsz>1024 && accEnc && accEnc["gzip"] &&
 		 !strstr(mhArgs.ctype, "image")) {
 		res="1";
@@ -662,13 +574,32 @@ int mkHttpRes (
 	return mkHttpRes(res, mhArgs);
 }
 
-int mkHttpRes (Txj& ffHttp, Txj& body) {
+int mkHttpRes (Txj_& ffHttp, Txj_& body) {
 	mkHttpRes(ffHttp, nullptr, "text/json");
 	string& res= ffHttp["res"];
 	res+= "Content-Length: 00000000\r\n\r\n";
 	int pos= res.length()-4;
 	int size= res.length();
 	body.stringify(res, true);
+	size= res.length()- size;
+	string sizestr= to_string(size);
+	size= sizestr.length();
+	for (int i=1; i<= size; ++i) {
+		res[pos-i]= sizestr[size-i];
+	}
+	return -1;
+}
+
+int mkHttpRes (
+	Txj_& ffHttp, HTML_& html, ccp ctype, const int code, ccp codeMsg,
+	ccp addlHdrs
+) {
+	mkHttpRes(ffHttp, nullptr, ctype, -1, code, codeMsg, addlHdrs);
+	string& res= ffHttp["res"];
+	res+= "Content-Length: 00000000\r\n\r\n";
+	int pos= res.length()-4;
+	int size= res.length();
+	html.stringify(res);
 	size= res.length()- size;
 	string sizestr= to_string(size);
 	size= sizestr.length();
@@ -808,7 +739,7 @@ struct TmOutIpUnblocker_:public TimeoutFunc_ {
 FTS_ oneMin = {60,0};
 FTS_ halfMin = {30,0};
 
-bool isNJsClient (Txj& ffHttp) {
+bool isNJsClient (Txj_& ffHttp) {
 	ccp ua = ffHttp["user-agent"];
 	flInf(HL, ua);
 	if (strstr(ua, "w3m") || strstr(ua, "nojs") || strstr(ua, "Dillo") ||
@@ -840,18 +771,18 @@ char* fileToStr (fs::path& fspath, char* buf) {
 	return nullptr;
 }
 
-int handleHttp (Txj& ffHttp) {
+int handleHttp (Txj_& ffHttp) {
 	MkHttpArgs mhArgs;
 	ffHttp["resArgs"]= &mhArgs;
-	Txj& fpath= ffHttp["path"];
+	Txj_& fpath= ffHttp["path"];
 	if (!fpath)
 		return mkHttpRes(ffHttp, "NaNa!");
-	Txj& host= ffHttp["host"];
+	Txj_& host= ffHttp["host"];
 	if (!host)
 		return 0;
 	ccp fqdn= host["fqdn"];
 	string subdomain(fqdn,(int)host["subs"][0]);
-	Txj& vhost= cfg["vhosts"][subdomain]?cfg["vhosts"][subdomain]:cfg;
+	Txj_& vhost= cfg["vhosts"][subdomain]?cfg["vhosts"][subdomain]:cfg;
 	if (vhost["redirect"]) {
 		char rhed[64];
 		sprintf(rhed, "Location: http%s://%s", ffHttp["ssl"]? "s":"",
@@ -862,9 +793,9 @@ int handleHttp (Txj& ffHttp) {
 	string path((ccp)vhost["rootdir"]);
 	int plen= fpath.size;
 	int res= 0;
-	if (plen>1)
+	if (plen>1 && ((plen= path.length()) || 1)) {
 		path+= ((ccp)fpath)+1;
-	else {
+	} else {
 		mhArgs.cchCtrl= true;
 		path+= "index.html";
 	}
@@ -928,8 +859,68 @@ int handleHttp (Txj& ffHttp) {
 	} else {
 	  serveIndex:
 		flDbg(HL,"fspath: %s",fspath.c_str());
-		if (!fs::exists(fspath))
+		if (!fs::exists(fspath)) {
+			static ccp cfilestr= "/files";
+			if (!strstr(path.c_str(), cfilestr)) {
+				path.insert(plen-1, cfilestr);
+				fspath= fs::path(path);
+			}
+			if (!mdHtml.tag.empty() && path.size() > 5 &&
+				 path.compare(path.size()-5, 5, ".html") == 0) {
+				path= path.substr(0, path.size()-5) + ".md";
+				fspath= fs::path(path);
+				if (fs::exists(fspath)) {
+					HTML_* mdHtmlClone= mdHtml.cloneNode(true);
+					ifstream mdIn(fspath);
+					stringstream mdBuf;
+						mdBuf << mdIn.rdbuf();
+						string mdStr("<textarea style='display:none'>");
+						mdStr+= mdBuf.str()+"</textarea>";
+						HTML_* mdPre= new HTML_(mdStr.c_str());
+						auto bodies= mdHtmlClone->getElementsByTagName("body");
+						if (!bodies.empty()) {
+							bodies[0]->insertAdjacentElement("beforeEnd", *mdPre);
+						} else {
+							mdHtmlClone->insertAdjacentElement("beforeEnd", *mdPre);
+						}
+						static ccp kwMark= "### KeyWords";
+						size_t kwPos= mdStr.rfind(kwMark);
+					if (kwPos != string::npos) {
+						kwPos+= strlen(kwMark);
+						size_t eol= mdStr.find('\n', kwPos);
+						if (eol == string::npos) eol= mdStr.size();
+						string kws;
+						size_t pos= eol+1;
+						while (pos < mdStr.size()) {
+							size_t le= mdStr.find('\n', pos);
+							if (le == string::npos) le= mdStr.size();
+							string line= mdStr.substr(pos, le-pos);
+							if (!line.empty() && line.back()=='\r')
+								line.pop_back();
+							if (line.empty()) break;
+							if (!kws.empty()) kws+= ' ';
+							kws+= line;
+							pos= le+1;
+						}
+						if (!kws.empty()) {
+							string metaStr= "<meta name=\"keywords\" content=\""+
+								htmlEscape(kws.c_str())+"\"/>";
+							HTML_* metaKw= new HTML_(metaStr.c_str());
+							auto heads= mdHtmlClone->getElementsByTagName("head");
+							if (!heads.empty())
+								heads[0]->insertAdjacentElement("beforeEnd", *metaKw);
+							else
+								mdHtmlClone->insertAdjacentElement(
+									"beforeEnd", *metaKw);
+						}
+					}
+					int r= mkHttpRes(ffHttp, *mdHtmlClone);
+					delete mdHtmlClone;
+					return r;
+				}
+			}
 			goto iptrack;
+		}
 	  serveFile:
 		string ctype= getMimeType(fspath);
 		mhArgs.ctype= ctype.c_str();
@@ -985,7 +976,7 @@ int waitForWrite (int fd, int timeoutMs) {
 atomic<int> sslCount{0};
 void handleConnection (int tid, struct sockaddr_in cli, int clientFd,
 							  SSL* ssl = nullptr) {
-	Txj ffHttp;
+	Txj_ ffHttp;
 	char ip_str[INET_ADDRSTRLEN];
 	inet_ntop(AF_INET, &cli.sin_addr, ip_str, sizeof(ip_str));
 	ffHttp["ip"] = (ccp)ip_str;
@@ -1108,7 +1099,8 @@ SSL_CTX* create_ssl_ctx (const string &cert_file, const string &key_file) {
 	}
 	if (
 		!SSL_CTX_check_private_key(ctx)) {
-		fprintf(stderr, "Private key does not match certificate\n"); SSL_CTX_free(ctx);
+		fprintf(stderr, "Private key does not match certificate\n");
+		SSL_CTX_free(ctx);
 		return nullptr;
 	}
 	SSL_CTX_set_mode(ctx, SSL_MODE_AUTO_RETRY);
@@ -1178,13 +1170,13 @@ void acceptLoop (int listen_fd, ThreadPool& pool, SSL_CTX* ctx = nullptr) {
 }
 
 void saveTxj () {
-	Txj* p;
+	Txj_* p;
 	while (!saveTxjStop) {
 		this_thread::sleep_for(chrono::milliseconds(2000));
-		flDbg(HLL, "saving Txj");
+		flDbg(HLL, "saving Txj_");
 		while (!pFSetToSave.empty()) {
 			setSavMtx.lock();
-			set<Txj*>::iterator it= pFSetToSave.begin();
+			set<Txj_*>::iterator it= pFSetToSave.begin();
 			p= *it;
 			pFSetToSave.erase(it);
 			setSavMtx.unlock();
@@ -1192,7 +1184,7 @@ void saveTxj () {
 			p->save();
 			p->unlockShared();
 		}
-		Txj::prune();
+		Txj_::pruneLkr();
 	}
 }
 
@@ -1256,7 +1248,7 @@ int run () {
 		dup2(ferr, 2);
 		close(ferr);
 	}
-	Txj& fCfgThrdCnt = cfg["threadCount"];
+	Txj_& fCfgThrdCnt = cfg["threadCount"];
 	if ((int)fCfgThrdCnt<=0)
 		fCfgThrdCnt=2*thread::hardware_concurrency();
 	if (!(cfg["cert"] && cfg["key"] && cfg["ca"])) {
@@ -1327,7 +1319,19 @@ int main (int argc, char **argv) {
 											 FFL_INFO | FFL_WARN);
 	fflAllowedBlks= (uint)(HL|FL);
 	setupOsslLocking();
-	cfg.init("file://http.ffjson|OBJECT");
+	cfg.init("file://http.oob.txj");
+	if (cfg["md"]) {
+		string mdPath((ccp)cfg["md"]);
+		struct stat st;
+		if (stat(mdPath.c_str(), &st) == 0 && S_ISREG(st.st_mode)) {
+			ifstream mdIn(mdPath);
+			stringstream mdBuf;
+			mdBuf << mdIn.rdbuf();
+			mdHtml.parse(mdBuf.str());
+			flDbg(HL, "loaded md file: %s (%zu bytes)", mdPath.c_str(),
+				  mdBuf.str().size());
+		}
+	}
 	flDbg(HL, "%s\n", cfg.prettyString().c_str());
 	flDbg(HL, "EAGAIN(%zd) EINTR(%zd) EINVAL(%zd)\n",
 			EAGAIN, EINTR, EINVAL);

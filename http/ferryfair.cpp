@@ -12,6 +12,7 @@
 // #include <cstring>
 #include <myconverters.h>
 #include <mystdlib.h>
+#include <ThreadPool.h>
 #include <curl/curl.h>
 #include "https.h"
 #include "ferryfair.h"
@@ -43,11 +44,11 @@ int valgrind_count= 1;
 shared_mutex qtMtx;
 
 struct BidThings_ {
-	set<Txj*> mdts;
+	set<Txj_*> mdts;
 	Pts all;
 	Pts search;
 };
-map<Txj*, BidThings_> bidThings;
+map<Txj_*, BidThings_> bidThings;
 thread_local ccp to= nullptr;
 thread_local char subj[64];
 thread_local char mesg[128];
@@ -56,9 +57,9 @@ ccp wpPrivKe, wpPubKe;
 ccp admin, adminPass;
 static ccp from= "FerryFair";
 string wdir;
-Txj* prbs= nullptr;
-Txj* pffcfg= nullptr;
-Txj* pusers= nullptr;
+Txj_* prbs= nullptr;
+Txj_* pffcfg= nullptr;
+Txj_* pusers= nullptr;
 ccp mailServer= nullptr;
 int mailPort= 0;
 
@@ -84,7 +85,7 @@ static string urlBase64Encode(const vector<uint8_t>& data) {
 	string out;
 	size_t n= data.size();
 	out.reserve(n / 3 * 4 + 3);
-	for (size_t i= 0; i < n; i += 3) {
+	for (size_t i= 0; i<n; i+= 3) {
 		uint32_t x= data[i] << 16;
 		bool n1= i + 1 < n, n2= i + 2 < n;
 		if (n1) x |= data[i+1] << 8;
@@ -125,11 +126,11 @@ static vector<uint8_t> urlBase64Decode(const string& in) {
 	}
 	return out;
 }
-void makeThngsTree (Txj& cfg);
-void initFerryFair (Txj& cfg) {
+void makeThngsTree (Txj_& cfg);
+void initFerryFair (Txj_& cfg) {
 	wdir= (ccp)cfg["rootdir"];
-	Txj& ffcfg= cfg["cfg"];
-	ffcfg.init(string("file://")+wdir+"/config.txo|OBJECT");
+	Txj_& ffcfg= cfg["cfg"];
+	ffcfg.init(string("file://")+wdir+"config.obj.txj");
 	flDbg(FL, "wdir: %s", wdir.c_str());
 	pffcfg= &ffcfg;
 	admin= ffcfg["secret"]["admin"];
@@ -147,7 +148,7 @@ void initFerryFair (Txj& cfg) {
 	mailPort= ffcfg["secret"]["mailPort"];
 	makeThngsTree(ffcfg);
 	Pts pts;
-	vector<string> mstr= metaname("gowtham");
+	vector<ccp> mstr= metaname("gowtham");
 	//vector<string> mstr= metaname("flat gowtham");
 	//vector<string> mstr = metaname("Indulehka Bringha Hair Oil");
 	pts.ina= nametouint(mstr);
@@ -178,11 +179,11 @@ void initFerryFair (Txj& cfg) {
 	it= pts.pts.begin();
 	auto itend= it+pts.pni;
 	while (it!=itend) {
-		Txj* fp;
+		Txj_* fp;
 		if (it->prn==(QuadNode*)-1) {
-			fp= (Txj*)it->qh;
+			fp= (Txj_*)it->qh;
 		} else {
-			fp= (Txj*)get<0>(getNode(*it));
+			fp= (Txj_*)get<0>(getNode(*it));
 		}
 		printf("%s\n", (*fp)["location"].stringify().c_str());
 		++it;
@@ -218,7 +219,7 @@ void uninitFerryFair () {
 	delete[] isJsHtml;
 }
 
-int ffVapidKey (Txj& ffHttp, Txj& reply) {
+int ffVapidKey (Txj_& ffHttp, Txj_& reply) {
 	return mkHttpRes(ffHttp, wpPubKe, "text/plain", strlen(wpPubKe));
 }
 
@@ -424,8 +425,8 @@ static vector<uint8_t> encryptWebPushMsg (const string& msg,
 	return wpEncrypt(msg, uaPub, uaAuth, salt, asPub);
 }
 
-int ffStoreSubscription (Txj& ffHttp, Txj& rbs, Txj& rbsid, Txj& payload,
-								 Txj& reply) {
+int ffStoreSubscription (Txj_& ffHttp, Txj_& rbs, Txj_& rbsid, Txj_& payload,
+								 Txj_& reply) {
 	if (payload.size <= 0) {
 		return mkHttpRes(ffHttp, yay, jsonMime, -1, 400);
 	}
@@ -446,16 +447,16 @@ static string endpointAud (const string& endpoint) {
 	return endpoint.substr(0, e);
 }
 
-int ffSendPush (Txj& ffHttp, Txj& rbsid, Txj& payload) {
-	Txj& wpSub= rbsid["wpSub"];
-	Txj keys= wpSub["keys"];
+int ffSendPush (Txj_& ffHttp, Txj_& rbsid, Txj_& payload) {
+	Txj_& wpSub= rbsid["wpSub"];
+	Txj_& keys= wpSub["keys"];
 	ccp endpoint= wpSub["endpoint"];
 	ccp p256dh= keys["p256dh"], authKe= keys["auth"];
 	if (!endpoint || !p256dh || !authKe)
 		return -1;
 	vector<uint8_t> uaPub= urlBase64Decode(p256dh);
 	vector<uint8_t> uaAuth= urlBase64Decode(authKe);
-	Txj msg;
+	Txj_ msg;
 	string data= payload.stringify(1);
 	vector<uint8_t> asPub;
 	vector<uint8_t> enc= encryptWebPushMsg(data, uaPub, uaAuth, asPub);
@@ -504,12 +505,12 @@ int ffSendPush (Txj& ffHttp, Txj& rbsid, Txj& payload) {
 }
 
 struct CompThingNameMatch {
-	bool operator () (const tuple<Txj*,int8_t>& t1,
-							const tuple<Txj*,int8_t>& t2) const {
+	bool operator () (const tuple<Txj_*,int8_t>& t1,
+							const tuple<Txj_*,int8_t>& t2) const {
 		return (get<1>(t1) < get<1>(t2));
 	}
 };
-int getIdChildInd (Txj& arr, int id) {
+int getIdChildInd (Txj_& arr, int id) {
 	int last = arr.size;
 	last = id<last?id:last;
 	for (int i=last-1;i>=0;++i) {
@@ -524,25 +525,25 @@ int getIdChildInd (Txj& arr, int id) {
  * inserts thing in to reply r if not in mdts and adds other user's things
  * on which user has commented
  */
-int addSmtgsToReply (Txj& users, Txj& user, Txj& r,
-							set<Txj*>& mdts, bool usr= true, bool bNUts= false) {
+int addSmtgsToReply (Txj_& users, Txj_& user, Txj_& r,
+							set<Txj_*>& mdts, bool usr= true, bool bNUts= false) {
 	if (usr) {
-		Txj q("{things:!}");//add all keys of user except things to r;
+		Txj_ q("{things:!}");//add all keys of user except things to r;
 		user.answerObject(&q, nullptr, FerryTimeStamp(), &r);
 	}
-	Txj& ruts= r["uthings"];
-	Txj& rmts= r["mthings"];
-	Txj& uts= user["things"];
+	Txj_& ruts= r["uthings"];
+	Txj_& rmts= r["mthings"];
+	Txj_& uts= user["things"];
 	int k= ruts->size;
 	int l= rmts->size;
 	if (bNUts) goto utsend;
 	for (uint i= 0; i< uts.size; ++i) {
-		Txj* f= &uts[i];
+		Txj_* f= &uts[i];
 		if (to) {
 			if (strcmp((*f)["user"], to))
 				continue;
 		}
-		set<Txj*>::iterator it= mdts.find(f);
+		set<Txj_*>::iterator it= mdts.find(f);
 		if (it==mdts.end()) {
 			ruts[k]= f;
 			++k;
@@ -550,18 +551,18 @@ int addSmtgsToReply (Txj& users, Txj& user, Txj& r,
 		}
 	}
   utsend:
-	Txj::Iterator stit= user.find("smsgs");
+	Txj_::Iterator stit= user.find("smsgs");
 	if (stit!=user.end()) {
-		Txj& smsgs= *stit;
-		Txj& rsmsgs= r["smsgs"];
+		Txj_& smsgs= *stit;
+		Txj_& rsmsgs= r["smsgs"];
 		for (int i= 0; i< smsgs.size; ++i) {
-			Txj& s= smsgs[i];
+			Txj_& s= smsgs[i];
 			if (!s[0].size)
 				continue;
-			Txj& uts= users[(ccp)s[0]]["things"];
+			Txj_& uts= users[(ccp)s[0]]["things"];
 			int tind= getIdChildInd(uts, (int)s[1]);
-			Txj* f= &uts[tind];
-			set<Txj*>::iterator it= mdts.find(f);
+			Txj_* f= &uts[tind];
+			set<Txj_*>::iterator it= mdts.find(f);
 			if (it== mdts.end()) {
 				rmts[l]= f;
 				++l;
@@ -571,23 +572,23 @@ int addSmtgsToReply (Txj& users, Txj& user, Txj& r,
 	return k+l;
 }
 
-void addSearchNoDups (Pts& pts, Txj& reply, set<Txj*>& mdts,
+void addSearchNoDups (Pts& pts, Txj_& reply, set<Txj_*>& mdts,
 							 int prevni, bool dupLnks= true) {
 	int k= reply["things"].size;
 	for (int i= prevni; i<pts.pni; ++i) {
 		NdNPrn& nd= pts.pts[i];
-		Txj* f;
+		Txj_* f;
 		if (nd.prn==(QuadNode*)-1) {
-			f= (Txj*)nd.qh;
+			f= (Txj_*)nd.qh;
 		} else {
 			auto aa= getNode(nd);
-			f= (Txj*)get<0>(aa);
+			f= (Txj_*)get<0>(aa);
 		}
 		flDbg(FLL, "finding in mdts");
 		bool thingIsWithUser= dupLnks && mdts.find(f)!=mdts.end();
 		flDbg(FLL, "thingIsWithUser: %d", thingIsWithUser);
 		if (dupLnks && thingIsWithUser) {
-			Txj& rt= reply["things"][k];
+			Txj_& rt= reply["things"][k];
 			rt["id"]= (*f)["id"];
 			rt["user"]= &(*f)["user"]["name"];
 		} else {
@@ -598,8 +599,8 @@ void addSearchNoDups (Pts& pts, Txj& reply, set<Txj*>& mdts,
 	}
 }
 
-bool isValidEmail (Txj& tname) {
-	if (tname.isType(Txj::STRING) && tname.size<48) {
+bool isValidEmail (Txj_& tname) {
+	if (tname.isType(Txj_::STRING) && tname.size<48) {
 		ccp ctname = tname;
 		for (uint i=0; i<tname.size; ++i) {
 			char c = ctname[i];
@@ -614,8 +615,8 @@ bool isValidEmail (Txj& tname) {
 	}
 	return true;
 }
-bool isValidThingName (Txj& tname) {
-	if (tname.isType(Txj::STRING) && tname.size>0 && tname.size<=64) {
+bool isValidThingName (Txj_& tname) {
+	if (tname.isType(Txj_::STRING) && tname.size>0 && tname.size<=64) {
 		ccp ctname = tname;
 		for (uint i=0; i<tname.size; ++i) {
 			char c = ctname[i];
@@ -635,8 +636,8 @@ bool isValidThingName (Txj& tname) {
 	return true;
 }
 
-bool isValidThingDetails (Txj& tname) {
-	if (tname.isType(Txj::STRING) && tname.size<=256) {
+bool isValidThingDetails (Txj_& tname) {
+	if (tname.isType(Txj_::STRING) && tname.size<=256) {
 		ccp ctname = tname;
 		for (uint i=0; i<tname.size; ++i) {
 			char c = ctname[i];
@@ -651,9 +652,9 @@ bool isValidThingDetails (Txj& tname) {
 	return true;
 }
 
-bool isValidLocation (Txj& cloc) {
-	if (cloc.isType(Txj::ARRAY) && cloc.size==2) {
-		if (cloc[0].isType(Txj::NUMBER) && cloc[1].isType(Txj::NUMBER)) {
+bool isValidLocation (Txj_& cloc) {
+	if (cloc.isType(Txj_::ARRAY) && cloc.size==2) {
+		if (cloc[0].isType(Txj_::NUMBER) && cloc[1].isType(Txj_::NUMBER)) {
 			return true;
 		}
 	}
@@ -666,8 +667,8 @@ static size_t onCurlResponse (void* contents, size_t size, size_t nmemb,
 	output->append((char*)contents, totalSize);
 	return totalSize;
 }
-vector<Txj*> usersId;
-HTML_* thingToHtml (Txj& thn) {
+vector<Txj_*> usersId;
+HTML_* thingToHtml (Txj_& thn) {
 	int numPics= thn["pics"].size;
 	ccp username= thn["user"]["name"];
 	strcpy(lusrnm, username); tolower(lusrnm);
@@ -717,28 +718,41 @@ HTML_* thingToHtml (Txj& thn) {
 	return pThn;
 }
 
-int ffDefault (string& bid, Txj& rbs, Txj& ffHttp,
-					Txj& reply, MkHttpArgs& mhArgs, auto& now) {
+// A bid names a node in rbs ("rbs[bid]"), so two concurrent requests must
+// never be given the same bid.  random_alphnuma_string() reseeds the global
+// RNG with time(0) on every call, so requests handled in the same second get
+// the same 16 character string and then both write "rbs[bid][\"ip\"]", racing
+// on the same Txj_ value (the heap-use-after-free seen at line 739).  The
+// process wide counter keeps every generated bid distinct even when the random
+// part collides.
+static std::atomic<unsigned long long> bidSeq {0};
+static string newBid () {
+	return random_alphnuma_string() +
+		std::to_string(bidSeq.fetch_add(1, std::memory_order_relaxed));
+}
+
+int ffDefault (string& bid, Txj_& rbs, Txj_& ffHttp,
+					Txj_& reply, MkHttpArgs& mhArgs, auto& now) {
 	bool bidset= false;
 	if (bid.length()) {
 		if(rbs.find(bid)!=rbs.end())
 			goto gotbid;
 	}
   newbid:
-	bid= random_alphnuma_string();
+	bid= newBid();
 	bidset= 1;
   bidcheck:
 	if (rbs.find(bid)!=rbs.end()) {
-		bid= random_alphnuma_string();
+		bid= newBid();
 		goto bidcheck;
 	}
 	rbs[bid]["ip"]= (ccp)ffHttp["ip"];
   gotbid:
-	Txj& rbip= rbs[bid]["ip"];
+	Txj_& rbip= rbs[bid]["ip"];
 	if (!rbip || (strcmp(rbip, ffHttp["ip"]) && false)) {
 		goto newbid;
 	}
-	Txj& rbsid= rbs[bid];
+	Txj_& rbsid= rbs[bid];
 	rbsid["ts"]= now;
 	reply["bid"]= bid;
 	if (bidset) {
@@ -758,7 +772,7 @@ int ffDefault (string& bid, Txj& rbs, Txj& ffHttp,
 	// }
 	return 0;
 }
-int mkHtmlThings (Txj& ffHttp, Txj& reply, Pts& pts, int numThings, int dir,
+int mkHtmlThings (Txj_& ffHttp, Txj_& reply, Pts& pts, int numThings, int dir,
 						string srch, string loc, bool init= false) {
 	HTML_* pageHtml= indexHtml.cloneNode();
 	HTML_& header= pageHtml->getElementById("header");
@@ -768,7 +782,7 @@ int mkHtmlThings (Txj& ffHttp, Txj& reply, Pts& pts, int numThings, int dir,
 	srchH.setAttribute("value", srch);
 	HTML_* thingsDiv= new HTML_("<div id=\"things\"></div>");
 	for (int i= 0; i < numThings; ++i) {
-		Txj* thn= &reply["things"][i];
+		Txj_* thn= &reply["things"][i];
 		HTML_* thingHtml= thingToHtml(*thn);
 		thingsDiv->insertAdjacentElement("beforeEnd", *thingHtml);
 	}
@@ -800,18 +814,17 @@ int mkHtmlThings (Txj& ffHttp, Txj& reply, Pts& pts, int numThings, int dir,
 	return mkHttpRes(ffHttp, htmlResponse.c_str(), "text/html", -1, 200, "OK",
 						  nullptr);
 }
-int ffUsers (Txj& ffHttp, Txj& users) {
-	Txj::Iterator it= users.begin();
+int ffUsers (Txj_& ffHttp, Txj_& users) {
+	Txj_::Iterator it= users.begin();
 	HTML_ usersDiv("<div id=\"users\"></div>");
 	while (it!=users.end()) {
 		ccp un= it;
 		if (strstr(un, "@")) {++it;continue;}
-		Txj& user= *it;
+		Txj_& user= *it;
 		if (!user) {++it; users.erase(un); continue;}
 		if (user["inactive"]) {++it;continue;}
 		ccp cun= user["name"];
-		cout<< cun<< endl;
-		vector<string> unv= explodeByCase(cun);
+		vector<string> unv= explodeByCase(string(cun));
 		string uns= implode(" ", unv);
 		string link("/"); link+= un;
 		string suser("<div><a href='"); suser+= link+"'>"+uns+"</a></div>";
@@ -825,8 +838,8 @@ int ffUsers (Txj& ffHttp, Txj& users) {
 						  "OK", nullptr);	
 }
 int ffSearch (
-	Txj& payload, Txj& rbs, Txj& rbsid, Txj& tUsr, Txj& reply,
-	Txj& ffHttp, bool noJs, long& lepoch, Txj& users, Txj& query,
+	Txj_& payload, Txj_& rbs, Txj_& rbsid, TxjP_& tUsr, Txj_& reply,
+	Txj_& ffHttp, bool noJs, long& lepoch, Txj_& users, Txj_& query,
 	ccp username
 ) {
 	ccp qSrch= query["search"];
@@ -836,20 +849,21 @@ int ffSearch (
 	string srchStr(qSrch);
 	decodeURIComponent(srchStr);
 	BidThings_& bts= bidThings[rbsid.val.fptr];
-	set<Txj*>& mdts= bts.mdts;
+	set<Txj_*>& mdts= bts.mdts;
 	Pts& pts= (noJs||srchStr.length())?bts.search:bts.all;
 	pts= Pts();
 	if (payload["locked"]) { //just opened the page
 		mdts.clear();
 	}
 	if (!tUsr || !payload["locked"]) {
-		vector<string> mstr= metaname(srchStr.c_str());
+		vector<ccp> mstr= metaname(srchStr);
 		pts.ina= nametouint(mstr);
-		vector<string> sharpnel;
-		explode(",", string((ccp)query["gp"]), sharpnel);
+		vector<ccp> sharpnel;
+		ccp gp= query["gp"];
+		if (gp) explode(",", gp, sharpnel);
 		if (sharpnel.size()==2) {
 			if(!rbsid["gp"])
-				rbsid["gp"].init("[]");
+				rbsid["gp"].init(Txj_::ARRAY);
 			rbsid["gp"][0]= pts.c.y= stof(sharpnel[0]);
 			rbsid["gp"][1]= pts.c.x= stof(sharpnel[1]);
 		}
@@ -864,11 +878,11 @@ int ffSearch (
 		//cvMod.notify_all();
 		addSearchNoDups(pts, reply, mdts, pni, !noJs);
 	} else { //url with username
-		Txj* txTName= &tUsr["name"];
+		Txj_* txTName= &*tUsr["name"];
 		reply["tname"]= txTName;
-		reply["tdesc"]= &tUsr["desc"];
-		Txj& uts= tUsr["things"];
-		Txj& ruts= reply["things"];
+		reply["tdesc"]= &*tUsr["desc"];
+		Txj_& uts= *tUsr["things"];
+		Txj_& ruts= reply["things"];
 		if (query["thing"]) {
 			if (uts.size) {
 				int tind= getIdChildInd(uts, atoi(query["thing"]));
@@ -881,9 +895,9 @@ int ffSearch (
 	}
 	if (payload["locked"] && username) { //just opened the page
 		rbsid["urts"]= lepoch;
-		Txj& user= users[lusrnm];
-		addSmtgsToReply(users, user, reply, mdts, true, tUsr?&tUsr==&user:0);
-		Txj& wpSub= rbsid["wpSub"];
+		Txj_& user= users[(ccp)lusrnm];
+		addSmtgsToReply(users, user, reply, mdts, true, tUsr?&*tUsr==&user:0);
+		Txj_& wpSub= rbsid["wpSub"];
 		if (wpSub)
 			reply["wpSub"]= &wpSub;
 		setSavMtx.lock();
@@ -903,12 +917,12 @@ int ffSearch (
 	return -1;
 }
 
-int ffPts (Txj& payload, Txj& rbsid, Txj& reply, Txj& ffHttp,
-			  Txj& cookie, Txj& query) {
+int ffPts (Txj_& payload, Txj_& rbsid, Txj_& reply, Txj_& ffHttp,
+			  Txj_& cookie, Txj_& query) {
 	flNtc(FL, "pts:");
 	bool noJs= cookie["js"]? false : true;
 	BidThings_& bts= bidThings[rbsid.val.fptr];
-	set<Txj*>& mdts= bts.mdts;
+	set<Txj_*>& mdts= bts.mdts;
 	bool isSearch= noJs? true : payload["search"];
 	Pts& pts= isSearch? bts.search : bts.all;
 	int dir = noJs? atoi(query["dir"]) : payload["dir"];
@@ -917,12 +931,12 @@ int ffPts (Txj& payload, Txj& rbsid, Txj& reply, Txj& ffHttp,
 		return mkHttpRes(ffHttp, yay, jsonMime, -1, 400);
 	}
 	int ni= noJs? atoi(query["ni"]) : payload["ni"];
-	if (ni==-1) ni= pni;
+	if (ni==-1) ni= pts.minPts;
 	reply["things"].init("[]");
-	int tpts= ni+dir*20;
+	int tpts= pts.minPts<=pni?ni+dir*20:pts.minPts;
 	if (tpts<0) tpts= 0;
 	pts.minPts= tpts;
-	if ((pni<pts.minPts && pni%20==0) || pts.pts.size()<=pts.minPts) {
+	if ((pni<pts.minPts) || pts.pts.size()<=pts.minPts) {
 		NdNPrn& nd= pts.cnd;
 		QuadNode* tQN= nd.qh->qn();
 		uint8_t tind= nd.qh-(QuadHldr*)tQN;
@@ -941,12 +955,12 @@ int ffPts (Txj& payload, Txj& rbsid, Txj& reply, Txj& ffHttp,
 		if (tpts>pni) tpts= pni;
 		for (; i < tpts; ++i,++j) {
 			NdNPrn& nd= pts.pts[i];
-			Txj* f;
+			Txj_* f;
 			if (nd.prn==(QuadNode*)-1) {
-				f= (Txj*)nd.qh;
+				f= (Txj_*)nd.qh;
 			} else {
 				auto aa= getNode(nd);
-				f= (Txj*)get<0>(aa);
+				f= (Txj_*)get<0>(aa);
 			}
 			reply["things"][j]= f;
 		}
@@ -961,14 +975,14 @@ int ffPts (Txj& payload, Txj& rbsid, Txj& reply, Txj& ffHttp,
 	}
 	return -1;
 }
-int ffSignIn (Txj& payload, Txj& rbsid, Txj& reply, Txj& ffHttp,
-				  Txj& users, string& bid, long& lepoch, Txj& rbs) {
+int ffSignIn (Txj_& payload, Txj_& rbsid, Txj_& reply, Txj_& ffHttp,
+				  Txj_& users, string& bid, long& lepoch, Txj_& rbs) {
 	flNtc(FL, "SignIn");
 	ccp username= payload["username"], password= payload["password"];
 	if(username) {strcpy(lusrnm, username); tolower(lusrnm);}
 	flNtc(FL, "\nUser: %s\nPass: %s", username, password);
 	ccp gid= payload["gid"];
-	Txj fres;
+	Txj_ fres;
 	if (!password) {
 		if (!gid)
 			return mkHttpRes(ffHttp, yay, jsonMime, -1, 400);
@@ -996,7 +1010,7 @@ int ffSignIn (Txj& payload, Txj& rbsid, Txj& reply, Txj& ffHttp,
 		strcpy(lusrnm, (ccp)fres["email"]);
 	}
 	flNtcCntnu(FL, "lusrnm: %s\n", lusrnm);
-	Txj& user= users[(ccp)lusrnm];
+	Txj_& user= users[(ccp)lusrnm];
 	if (!user) {
 		return mkHttpRes(ffHttp, "{\"signin\":\"false\"}", jsonMime);
 	}
@@ -1008,7 +1022,7 @@ int ffSignIn (Txj& payload, Txj& rbsid, Txj& reply, Txj& ffHttp,
 		user["bid"]= bid;
 		rbsid["urts"]= lepoch;
 		addSmtgsToReply(users, user, reply, bidThings[rbsid.val.fptr].mdts);
-		Txj& wpSub= rbsid["wpSub"];
+		Txj_& wpSub= rbsid["wpSub"];
 		if (wpSub) {
 			reply["wpSub"]=&wpSub;
 		}
@@ -1021,12 +1035,12 @@ int ffSignIn (Txj& payload, Txj& rbsid, Txj& reply, Txj& ffHttp,
 		return mkHttpRes(ffHttp, "\{\"signin\":\"false\"}", jsonMime);
 	}
 }
-int ffSignOut (Txj& user, Txj& rbsid) {
+int ffSignOut (Txj_& user, Txj_& rbsid) {
 	user["bid"]= nullTxj;
 	rbsid["user"]= nullTxj;
 	return 0;
 }
-int ffSignOutRes (Txj& ffHttp, Txj& user, Txj& rbs, Txj& rbsid) {
+int ffSignOutRes (Txj_& ffHttp, Txj_& user, Txj_& rbs, Txj_& rbsid) {
 	ffSignOut(user,rbsid);
 	setSavMtx.lock();
 	pFSetToSave.insert(&rbs);
@@ -1034,14 +1048,14 @@ int ffSignOutRes (Txj& ffHttp, Txj& user, Txj& rbs, Txj& rbsid) {
 	return mkHttpRes(ffHttp, "{\"signOut\":true}", jsonMime);
 }
 
-int ffOwl (Txj& user, Txj& payload, ccp username, Txj& ffHttp,
-			  Txj& users, long& lepoch, Txj& rbs, Txj& rbsid) {
-	Txj& things= user["things"];
-	Txj& smsgs= user["smsgs"];
-	Txj& reps= user["reps"];
+int ffOwl (Txj_& user, Txj_& payload, ccp username, Txj_& ffHttp,
+			  Txj_& users, long& lepoch, Txj_& rbs, Txj_& rbsid) {
+	Txj_& things= user["things"];
+	Txj_& smsgs= user["smsgs"];
+	Txj_& reps= user["reps"];
 	int smind= smsgs.size;
-	Txj& fQs= payload["Qs"];
-	Txj::Iterator it;
+	Txj_& fQs= payload["Qs"];
+	Txj_::Iterator it;
 	long urts;
 	long lmts;
 	int i,j;
@@ -1054,15 +1068,15 @@ int ffOwl (Txj& user, Txj& payload, ccp username, Txj& ffHttp,
 		if (!strcmp(tuser, lusrnm)) {
 			return mkHttpRes(ffHttp, yay, jsonMime, -1, 400);
 		}
-		Txj::Iterator tit;
+		Txj_::Iterator tit;
 		if (tuser) {
 			tit= users.find(tuser);
 		}
 		if (!tuser || tit==users.end()) {
 			return mkHttpRes(ffHttp, yay, jsonMime, -1, 400);
 		}
-		Txj& tfuser= users[tuser];
-		Txj& tfthings= tfuser["things"];
+		Txj_& tfuser= users[tuser];
+		Txj_& tfthings= tfuser["things"];
 		tit= it->begin();
 		while (tit!=it->end()) {
 			ccp ctid= (ccp)tit;
@@ -1074,8 +1088,8 @@ int ffOwl (Txj& user, Txj& payload, ccp username, Txj& ffHttp,
 			if (tind<0) {
 				return mkHttpRes(ffHttp, yay, jsonMime, -1, 400);
 			}
-			Txj& tfthing= tfthings[tind];
-			Txj& rmsgs= tfthing["rmsgs"];
+			Txj_& tfthing= tfthings[tind];
+			Txj_& rmsgs= tfthing["rmsgs"];
 			if (!rmsgs) {
 				rmsgs.init("[]");
 			}
@@ -1087,7 +1101,7 @@ int ffOwl (Txj& user, Txj& payload, ccp username, Txj& ffHttp,
 			}
 			rmsgs[rmind]["id"]= rmid;
 			rmsgs[rmind]["user"]= (ccp)lusrnm;
-			Txj& frmsg= rmsgs[rmind]["msg"];
+			Txj_& frmsg= rmsgs[rmind]["msg"];
 			frmsg= *tit;
 			rmsgs[rmind]["ts"]= lepoch;
 			rmsgs[rmind]["new"]= true;
@@ -1098,8 +1112,8 @@ int ffOwl (Txj& user, Txj& payload, ccp username, Txj& ffHttp,
 			smsgs[smind][2]= rmid;
 			ccp tbid= tfuser["bid"];
 			if (tbid) {
-				Txj& trbsid= rbs[tbid];
-				Txj pld; pld["user"]= &user["name"];
+				Txj_& trbsid= rbs[tbid];
+				Txj_ pld; pld["user"]= &user["name"];
 				pld["tid"]= tid;
 				pld["thingName"]= &tfthing["name"];
 				pld["msg"]= &frmsg;
@@ -1119,7 +1133,7 @@ int ffOwl (Txj& user, Txj& payload, ccp username, Txj& ffHttp,
 	pFSetToSave.insert(&user);
 	setSavMtx.unlock();
   rqs://mark query as read
-	Txj& fRs= payload["Rs"];
+	Txj_& fRs= payload["Rs"];
 	if (!fRs) {
 		goto rrs;
 	}
@@ -1134,8 +1148,8 @@ int ffOwl (Txj& user, Txj& payload, ccp username, Txj& ffHttp,
 		if (tind<0) {
 			return mkHttpRes(ffHttp, yay, jsonMime, -1, 400);
 		}
-		Txj& rmsgs= things[tind]["rmsgs"];
-		Txj::Iterator tit= it->begin();
+		Txj_& rmsgs= things[tind]["rmsgs"];
+		Txj_::Iterator tit= it->begin();
 		while (tit!=it->end()) {
 			int mid= (int)*tit;
 			mid= getIdChildInd(rmsgs, mid);
@@ -1152,7 +1166,7 @@ int ffOwl (Txj& user, Txj& payload, ccp username, Txj& ffHttp,
 	pFSetToSave.insert(&user);
 	setSavMtx.unlock();
   rrs://mark received replies as read
-	Txj& frrs= payload["rrs"];
+	Txj_& frrs= payload["rrs"];
 	if (!frrs) {
 		goto news;
 	}
@@ -1179,9 +1193,9 @@ int ffOwl (Txj& user, Txj& payload, ccp username, Txj& ffHttp,
 		goto rnews;
 	}
 	for (int i= 0; i<things.size; ++i) {
-		Txj& rmsgs= things[i]["rmsgs"];
+		Txj_& rmsgs= things[i]["rmsgs"];
 		for (int j= 0;j<rmsgs.size;++j) {
-			Txj& msg= rmsgs[j];
+			Txj_& msg= rmsgs[j];
 			long mts= (long)msg["ts"];
 			if (mts<urts) {
 				continue;
@@ -1204,12 +1218,12 @@ int ffOwl (Txj& user, Txj& payload, ccp username, Txj& ffHttp,
 	do {
 		--i;
 		int smind= reps[i];
-		Txj& smsg= smsgs[smind];
-		Txj& tusrts= users[(ccp)smsg[0]]["things"];
+		Txj_& smsg= smsgs[smind];
+		Txj_& tusrts= users[(ccp)smsg[0]]["things"];
 		int tind= getIdChildInd(tusrts, (int)smsg[1]);
-		Txj& trmsgs= tusrts[tind]["rmsgs"];
+		Txj_& trmsgs= tusrts[tind]["rmsgs"];
 		int mind= getIdChildInd(trmsgs, (int)smsg[2]);
-		Txj& rep= payload["rnews"][j];
+		Txj_& rep= payload["rnews"][j];
 		rep= smsg;
 		rep[3]= trmsgs[mind]["rep"];
 		rep[4]= smind;
@@ -1220,7 +1234,7 @@ int ffOwl (Txj& user, Txj& payload, ccp username, Txj& ffHttp,
 		lmts= (long)reps[i];
 	} while (urts<lmts);
   reps://post reply to target user thing
-	Txj& fRps= payload["Reps"];
+	Txj_& fRps= payload["Reps"];
 	if (!fRps) {
 		goto owldone;
 	}
@@ -1235,9 +1249,9 @@ int ffOwl (Txj& user, Txj& payload, ccp username, Txj& ffHttp,
 		if (tind<0) {
 			return mkHttpRes(ffHttp, yay, jsonMime, -1, 400);
 		}
-		Txj& tfthing= things[tind];
-		Txj& rmsgs= tfthing["rmsgs"];
-		Txj::Iterator tit= it->begin();
+		Txj_& tfthing= things[tind];
+		Txj_& rmsgs= tfthing["rmsgs"];
+		Txj_::Iterator tit= it->begin();
 		while (tit!=it->end()) {
 			int mid= stoi((ccp)tit);
 			int mind= getIdChildInd(rmsgs, mid);
@@ -1245,14 +1259,14 @@ int ffOwl (Txj& user, Txj& payload, ccp username, Txj& ffHttp,
 				return mkHttpRes(ffHttp, yay, jsonMime, -1, 400);
 			}
 			smind= smsgs.size;
-			Txj& frmsg= rmsgs[mind]["rep"];
+			Txj_& frmsg= rmsgs[mind]["rep"];
 			frmsg= *tit;
 			smsgs[smind].init("[]");
 			smsgs[smind][0]= "";
 			smsgs[smind][1]= tid;
 			smsgs[smind][2]= mid;
-			Txj& tusr= users[(ccp)rmsgs[mind]["user"]];
-			Txj& treps= tusr["reps"];
+			Txj_& tusr= users[(ccp)rmsgs[mind]["user"]];
+			Txj_& treps= tusr["reps"];
 			if (!treps) {
 				treps.init("[]");
 			}
@@ -1260,8 +1274,8 @@ int ffOwl (Txj& user, Txj& payload, ccp username, Txj& ffHttp,
 			treps[treps.size]= lepoch;
 			ccp tbid= tusr["bid"];
 			if (tbid) {
-				Txj& trbsid= rbs[tbid];
-				Txj pld; pld["user"]= &user["name"];
+				Txj_& trbsid= rbs[tbid];
+				Txj_ pld; pld["user"]= &user["name"];
 				pld["tid"]= tid;
 				pld["thingName"]= &tfthing["name"];
 				pld["msg"]= &frmsg;
@@ -1283,20 +1297,20 @@ int ffOwl (Txj& user, Txj& payload, ccp username, Txj& ffHttp,
 	rbsid["urts"]= lepoch;
 	return mkHttpRes(ffHttp, payload);
 }
-int ffSleep (Txj& ffHttp, Txj& query) {
+int ffSleep (Txj_& ffHttp, Txj_& query) {
 	int sd= atoi((ccp)query["time"]);
 	sleep(sd);
 	sprintf(mesg, "slept for %d", sd);
 	return mkHttpRes(ffHttp, mesg);
 }
-int ffActivate (Txj& ffHttp, Txj& query, Txj& users, long& lepoch,
+int ffActivate (Txj_& ffHttp, Txj_& query, Txj_& users, long& lepoch,
 					 ccp username) {
 	username= query["user"];
 	if (!username) {
 		return mkHttpRes(ffHttp, yay, jsonMime, -1, 400);
 	}
 	strcpy(lusrnm, username); tolower(lusrnm);
-	Txj& user= users[(ccp)lusrnm];
+	Txj_& user= users[(ccp)lusrnm];
 	if ((!user["password"] || !user["inactive"]) && !user["newpassword"]) {
 		return mkHttpRes(ffHttp, "{\"error\":\"wrongKey\"}", jsonMime, -1, 400);
 	} else if (!strcmp(user["activationKey"],query["key"])) {
@@ -1322,24 +1336,24 @@ int ffActivate (Txj& ffHttp, Txj& query, Txj& users, long& lepoch,
 	} 
 	return mkHttpRes(ffHttp, "{\"error\":\"wrongKey\"}", jsonMime, -1, 400);
 }
-int ffSendUsrThings (Txj& ffHttp, Txj& reply, Txj& query, Txj& tUsr) {
-	Txj& rthns= reply["things"];
-	Txj& uthns= tUsr["things"];
+int ffSendUsrThings (Txj_& ffHttp, Txj_& reply, Txj_& query, TxjP_& tUsr) {
+	Txj_& rthns= reply["things"];
+	Txj_& uthns= *tUsr["things"];
 	if (query["thing"]) {
 		rthns.init("[]");
 		rthns[0]= &uthns[getIdChildInd(uthns, atoi(query["thing"]))];
 	} else {
 		rthns= &uthns;
 	}
-	reply["name"]= &tUsr["name"];
+	reply["name"]= &(*tUsr)["name"];
 	Pts pts; return mkHtmlThings(
 		ffHttp, reply, pts, rthns->size, 0, "", "0,0", true);
 }
-int ffUpdThn (Txj& ffHttp, Txj& reply, Txj& user, Txj& payload,
-				  long& lepoch, Txj& users) {
+int ffUpdThn (Txj_& ffHttp, Txj_& reply, Txj_& user, Txj_& payload,
+				  long& lepoch, Txj_& users) {
 	if (payload["things"]) {
-		Txj& cthings= payload["things"];
-		Txj& uthings= user["things"];
+		Txj_& cthings= payload["things"];
+		Txj_& uthings= user["things"];
 		bool newthing= false;
 		int id= 0;
 		if (!(bool)uthings) {
@@ -1353,8 +1367,8 @@ int ffUpdThn (Txj& ffHttp, Txj& reply, Txj& user, Txj& payload,
 				return mkHttpRes(ffHttp, "{\"error\":\"sizeExceeded\"}", jsonMime,
 									  -1, 400);
 			}
-			Txj& fcthing= cthings[i];
-			Txj& fcname= fcthing["name"];
+			Txj_& fcthing= cthings[i];
+			Txj_& fcname= fcthing["name"];
 			string cname((ccp)fcname);
 			if (!isValidThingName(fcname)) {
 				return mkHttpRes(ffHttp, "{\"error\":\"invalidThingName\"}",
@@ -1364,16 +1378,16 @@ int ffUpdThn (Txj& ffHttp, Txj& reply, Txj& user, Txj& payload,
 			bool locChanged= false;
 			bool nameChanged= false;
 			cthings[i].erase("user");
-			vector<string> mstr;
+			vector<ccp> mstr;
 			vector<uint> ina;
-			Txj& fcloc= fcthing["location"];
-			Txj& futhing= j<0?uthings[uthings.size]:uthings[j];
-			Txj& funame= futhing["name"];
+			Txj_& fcloc= fcthing["location"];
+			Txj_& futhing= j<0?uthings[uthings.size]:uthings[j];
+			Txj_& funame= futhing["name"];
 			bool moded= false;
 			if (j<0) {
 				j= uthings.size;
 				futhing["id"]= j>1?(int)uthings[j-2]["id"]+1:1;
-				Txj& ln= futhing["user"].addLink(users, lusrnm);
+				Txj_& ln= futhing["user"].addLink(users, lusrnm);
 				if (!ln)
 					delete &ln;
 				funame= fcname;
@@ -1388,8 +1402,8 @@ int ffUpdThn (Txj& ffHttp, Txj& reply, Txj& user, Txj& payload,
 				moded= true;
 			} else {
 				string uname(funame?(ccp)funame:"");
-				Txj::trimWhites(cname);
-				Txj::trimWhites(uname);
+				Txj_::trimWhites(cname);
+				Txj_::trimWhites(uname);
 				tolower(cname);
 				tolower(uname);
 				if (!uname.length()) {
@@ -1400,11 +1414,11 @@ int ffUpdThn (Txj& ffHttp, Txj& reply, Txj& user, Txj& payload,
 				mstr= metaname(uname+" "+lusrnm);
 				if (cname!=uname) {
 					for (int k=0; k<mstr.size(); ++k) {
-						map<string, Txj*>::iterator it =
-							nameints->find(mstr[k]);
+						if (!mstr[k]) continue;
+						ffmap::iterator it= nameints->find(mstr[k]);
 						if (it->second->val.number==1) {
 							mitposMtx.lock();
-							mitpos.erase(mitpos.find(&it->first));
+							mitpos.erase(mitpos.find(it->first));
 							fnameints->erase(mstr[k]);
 							mitposMtx.unlock();
 						} else {
@@ -1417,7 +1431,7 @@ int ffUpdThn (Txj& ffHttp, Txj& reply, Txj& user, Txj& payload,
 					funame= fcname;
 				}
 			  updateLoc:
-				Txj& fuloc = futhing["location"];
+				Txj_& fuloc = futhing["location"];
 				if (!isValidLocation(fcloc)) {
 					return mkHttpRes(ffHttp, 
 										  "{\"error\":\"invalidLocation\"}", jsonMime, -1, 400);
@@ -1441,7 +1455,7 @@ int ffUpdThn (Txj& ffHttp, Txj& reply, Txj& user, Txj& payload,
 					//cvSrch.notify_all();
 				}
 			}
-			Txj& fcthnDtls= fcthing["details"];
+			Txj_& fcthnDtls= fcthing["details"];
 			if (fcthnDtls) {
 				if (isValidThingDetails(fcthnDtls)) {
 					futhing["details"]= fcthnDtls;
@@ -1454,13 +1468,13 @@ int ffUpdThn (Txj& ffHttp, Txj& reply, Txj& user, Txj& payload,
 			if (nameChanged) {
 				mstr= metaname(cname+" "+lusrnm);
 				for (int k=0; k<mstr.size(); ++k) {
+					if (!mstr[k]) continue;
 					mitposMtx.lock();
-					map<string, Txj*>::iterator it=
-						nameints->find(mstr[k]);
+					ffmap::iterator it= nameints->find(mstr[k]);
 					if (it==nameints->end()) {
 						(*fnameints)[mstr[k]]= 1;
 						it= nameints->find(mstr[k]);
-						mitpos[&it->first]= nameints->size()-1;
+						mitpos[it->first]= nameints->size()-1;
 					} else {
 						++(*nameints)[mstr[k]]->val.number;
 					}
@@ -1486,8 +1500,8 @@ int ffUpdThn (Txj& ffHttp, Txj& reply, Txj& user, Txj& payload,
 	setSavMtx.unlock();
 	return mkHttpRes(ffHttp, reply);
 }
-int ffupload (Txj& ffHttp, Txj& reply, Txj& user, long& lepoch,
-				  Txj& users, Txj& query, int& cfgMaxThings,
+int ffupload (Txj_& ffHttp, Txj_& reply, Txj_& user, long& lepoch,
+				  Txj_& users, Txj_& query, int& cfgMaxThings,
 				  int& cfgMaxThingPics, ccp cpld) {
 	int uMaxThings = user["maxThings"];
 	int uMaxThingPics = user["maxThingPics"];
@@ -1499,7 +1513,7 @@ int ffupload (Txj& ffHttp, Txj& reply, Txj& user, long& lepoch,
 	int chnkSz= atoi(query["chunkSize"]);
 	int ttlSz = atoi(query["totalSize"]);
 	int thngi = -1;
-	Txj& uthings = user["things"];
+	Txj_& uthings = user["things"];
 	if (thingId < 0) {
 		if (uthings && uthings.size>=maxThings) {
 			flNtc (
@@ -1545,7 +1559,7 @@ int ffupload (Txj& ffHttp, Txj& reply, Txj& user, long& lepoch,
 		if (!uthings[thngi]["user"]) {
 			uthings[thngi]["user"].addLink(users, lusrnm);
 		}
-		Txj& ups= uthings[thngi]["pics"];
+		Txj_& ups= uthings[thngi]["pics"];
 		ups[picId]["partial"]= true;
 		ofmode= std::ios::trunc;
 	} else {
@@ -1577,8 +1591,8 @@ int ffupload (Txj& ffHttp, Txj& reply, Txj& user, long& lepoch,
 	reply["picId"]= picId;
 	return mkHttpRes(ffHttp, reply);
 }
-int ffSignUp (Txj& payload, Txj& rbsid, Txj& reply, Txj& ffHttp,
-				  Txj& users, string& bid, long& lepoch, Txj& rbs, ccp username, ccp password, ccp proto, auto& now) {
+int ffSignUp (Txj_& payload, Txj_& rbsid, Txj_& reply, Txj_& ffHttp,
+				  Txj_& users, string& bid, long& lepoch, Txj_& rbs, ccp username, ccp password, ccp proto, auto& now) {
 	//signup
 	bool recovery= false;
 	flNtc(FL, "Signup");
@@ -1603,7 +1617,7 @@ int ffSignUp (Txj& payload, Txj& rbsid, Txj& reply, Txj& ffHttp,
 							  "{\"actEmailSent\":-4,\"msg\":\"Captcha mismatch, hmm!\"}",
 							  jsonMime);
 	}
-	Txj& user= username?users[(ccp)lusrnm]:email?users[email]:nullTxj;
+	Txj_& user= username?users[(ccp)lusrnm]:email?users[email]:nullTxj;
 	if (email) {
 		recovery=true;
 		if (!user) {
@@ -1630,7 +1644,7 @@ int ffSignUp (Txj& payload, Txj& rbsid, Txj& reply, Txj& ffHttp,
 		curl_easy_cleanup(curl);
 
 		if (res != CURLE_OK) return mkHttpRes(ffHttp, "{\"error\":4}", jsonMime);
-		Txj fres(readBuffer);
+		Txj_ fres(readBuffer);
 		if (!fres["aud"])
 			return mkHttpRes(ffHttp, "{\"signin\":\"false\"}", jsonMime);
 		email= fres["email"];
@@ -1707,14 +1721,14 @@ int ffSignUp (Txj& payload, Txj& rbsid, Txj& reply, Txj& ffHttp,
 	}
 		
 	if (!recovery) {
-		Txj::FeaturedMember fm,pfm;
-		pfm = users.getFeaturedMember(Txj::FM_FILE);
+		Txj_::FeaturedMember fm,pfm;
+		pfm = users.getFeaturedMember(Txj_::FM_FILE);
 		int pfnl=strlen(pfm.m_sFileName)-1;
 		while (pfm.m_sFileName[pfnl]!='/' && pfnl>=0) {
 			--pfnl;
 		}
 		fm.m_sFileName = new char[pfnl+14+strlen(lusrnm)];
-		sprintf(fm.m_sFileName, "%.*s/./users/%s.txo", pfnl, pfm.m_sFileName,
+		sprintf(fm.m_sFileName, "%.*s/./users/%s.obj.txj", pfnl, pfm.m_sFileName,
 				  lusrnm);
 		flDbg(FL, "userFile: %s", fm.m_sFileName);
 		user["name"]= username;
@@ -1730,9 +1744,9 @@ int ffSignUp (Txj& payload, Txj& rbsid, Txj& reply, Txj& ffHttp,
 			rbsid["ip"]= (ccp)ffHttp["ip"];
 			rbsid["urts"]= lepoch;
 		}
-		(*user).setEFlag(Txj::CASTFILE);
-		(*user).setEFlag(Txj::FILE);
-		(*user).insertFeaturedMember(fm, Txj::FM_FILE);
+		(*user).setEFlag(Txj_::CASTFILE);
+		(*user).setEFlag(Txj_::FILE);
+		(*user).insertFeaturedMember(fm, Txj_::FM_FILE);
 		setSavMtx.lock();
 		pFSetToSave.insert(&users);
 		setSavMtx.unlock();
@@ -1749,23 +1763,24 @@ int ffSignUp (Txj& payload, Txj& rbsid, Txj& reply, Txj& ffHttp,
 	}
 	return mkHttpRes(
 		ffHttp, 
-		"{\"actEmailSent\":2,\"msg\":\"Activation mail sent to ur email :D\"}", jsonMime);
+		"{\"actEmailSent\":2,\"msg\":\"Activation mail sent to ur email :D\"}",
+		jsonMime);
 }
 
-int ferryfair (Txj& ffHttp) {
+int ferryfair (Txj_& ffHttp) {
 	MkHttpArgs& mhArgs= ffHttp["resArgs"];
-	Txj reply;
-	static Txj& ffcfg= *pffcfg;
-	static Txj& rbs= *prbs;
-	static Txj& users= *pusers;
+	Txj_ reply;
+	static Txj_& ffcfg= *pffcfg;
+	static Txj_& rbs= *prbs;
+	static Txj_& users= *pusers;
 	static int cfgMaxThings= ffcfg["maxThings"];
 	static int cfgMaxThingPics= ffcfg["maxThingPics"];
 	ccp referer= nullptr;char proto[8]= "https"; int protolen;
 	ccp username= nullptr, password= nullptr, cpld= nullptr;
 	ccp path;
 	string bid;
-	Txj& cookie= ffHttp["cookie"];
-	Txj payload;
+	Txj_& cookie= ffHttp["cookie"];
+	Txj_ payload;
 	size_t req= 0;
 	flNtc(FL, "cookie[bid]: %s", (ccp)cookie["bid"]);
 	if (cookie["bid"]) {
@@ -1798,13 +1813,13 @@ int ferryfair (Txj& ffHttp) {
 	if (!strncasecmp(path, "users/", 6)) {
 		return ffUsers(ffHttp, users);
 	}
-	Txj& query = ffHttp["query"];
+	Txj_& query = ffHttp["query"];
 	if ((ccp)query["req"]) {
 		req = fnv1a((ccp)query["req"]);
 		flDbg(FL, "req: %zu", req);
 	}
-	Txj& tUsr= (path && path[0]!='\0' && strcpy(lusrnm, path) &&
-						tolower(lusrnm))? users[(ccp)lusrnm] : nullTxj;
+	TxjP_ tUsr ((path && path[0]!='\0' && strcpy(lusrnm, path) &&
+					 tolower(lusrnm))? &users[(ccp)lusrnm] : &nullTxj);
 	cpld= ffHttp["payload"];
 	ccp ctype= ffHttp["content-type"];
 	if (cpld && ctype && strstr(ctype, "json")) {
@@ -1825,7 +1840,7 @@ int ferryfair (Txj& ffHttp) {
 		break;
 	}
 
-	Txj& rbsid= rbs[bid];
+	Txj_& rbsid= rbs[bid];
 	bool noJs= cookie["js"]? false : true; 
 	if (!rbsid) {
 		if (tUsr) {
@@ -1843,7 +1858,7 @@ int ferryfair (Txj& ffHttp) {
 		cap randcap(randstr, tempPath, 7, 288, 68, 40, 80, 48);
 		rbsid["captcha"]= randstr;
 		randcap.save();
-		rbs.clearEFlag(Txj::FILE);
+		rbs.clearEFlag(Txj_::FILE);
 		setSavMtx.lock();
 		pFSetToSave.insert(&rbs);
 		setSavMtx.unlock();
@@ -1879,7 +1894,7 @@ int ferryfair (Txj& ffHttp) {
 			else return 1;
 		else return 0;
 	
-	Txj& user= users[lusrnm];
+	Txj_& user= users[(ccp)lusrnm];
 
 	switch (req) {
 	case "signOut"_hash: {
@@ -1905,32 +1920,31 @@ int ferryfair (Txj& ffHttp) {
 	return 0;
 }
 
-void makeThngsTree (Txj& cfg) {
+void makeThngsTree (Txj_& cfg) {
 	fnameints= &cfg["nameints"];
 	nameints= fnameints->val.pairs;
-	map<string, Txj*>::iterator nit= nameints->begin();
-	multiset<map<string, Txj*>::iterator, CompNameWt> namewtset(cmpNmWt);
+	ffmap::iterator nit= nameints->begin();
+	multiset<ffmap::iterator, CompNameWt> namewtset(cmpNmWt);
 	while (nit!=nameints->end()) {
 		namewtset.insert(nit);
 		++nit;
 	}
 	uint i=0;
-	multiset<map<string, Txj*>::iterator, CompNameWt>::iterator mit
+	multiset<ffmap::iterator, CompNameWt>::iterator mit
 		= namewtset.begin();
 	while (mit!=namewtset.end()) {
-		mitpos[&((*mit)->first)]= i;
+		mitpos[(*mit)->first]= i;
 		++i;
 		++mit;
 	}
-	Txj& users= cfg["users"];
-	Txj::Iterator it= users.begin();
-	Txj::Iterator tit;
+	Txj_& users= cfg["users"];
+	Txj_::Iterator it= users.begin();
+	Txj_::Iterator tit;
 	int ic= 0;
-	vector<string> bmstr= metaname("flat gowtham");
+	vector<ccp> bmstr= metaname("flat gowtham");
 	vector<uint> bina= nametouint(bmstr);
-					
 	while (it!= users.end()) {
-		if (it->isType(Txj::LINK)) {
+		if (it->isType(Txj_::LINK)) {
 			++it;
 			continue;
 		}
@@ -1942,22 +1956,22 @@ void makeThngsTree (Txj& cfg) {
 		usersId[id]= &(*it);
 		//adds users to nameints
 		//vector<string> musr = metaname(user);
-		Txj& uthings= (*it)["things"];
+		Txj_& uthings= (*it)["things"];
 		//(*fnameints)[musr[0]]=uthings.size+(int)(*fnameints)[musr[0]];
 		tit= uthings.begin();
 		while (tit!=uthings.end()) {
-			if (!((*tit)["name"].isType(Txj::UNDEFINED) ||
-					(*tit)["location"].isType(Txj::UNDEFINED))) {
-				Txj* pF= &*tit;
+			if (!((*tit)["name"].isType(Txj_::UNDEFINED) ||
+					(*tit)["location"].isType(Txj_::UNDEFINED))) {
+				Txj_* pF= &*tit;
 				//flDbg(FL, "inserting %d", ic);
 				//tpoolPtr->enqueue([pF, ic] (int tid) {
-					Txj& rF= *pF;
+					Txj_& rF= *pF;
 					string tname((ccp)rF["name"]);
 					tname+= " ";
 					tname+= (ccp)rF["user"]["name"];
-					vector<string> mstr = metaname(tname);
-					vector<uint> ina = nametouint(mstr);
-					for (int i=0; i<ina.size(); ++i)
+					vector<ccp> mstr= metaname(tname);
+					vector<uint> ina= nametouint(mstr);
+					for (int i= 0; i<ina.size(); ++i)
 						flDbgCntnu(FLL,"%x ", ina[i]);
 					flDbgCntnu(FLL, "\n");
 					float lx= rF["location"][1];
@@ -1967,7 +1981,7 @@ void makeThngsTree (Txj& cfg) {
 					thnsTree.insert(fq);
 					//flDbg(FL, "%d inserted %d", tid, ic);
 				//});
-				// Txj& rF = *pF;
+				// Txj_& rF = *pF;
 				// string tname((ccp)rF["name"]);
 				// tname += (ccp)rF["user"]["name"];
 				// vector<string> mstr = metaname(tname);
@@ -1989,7 +2003,7 @@ void makeThngsTree (Txj& cfg) {
 				++ic;
 			}
 			// Circle c;
-			// c.nf=(Txj*)1;
+			// c.nf=(Txj_*)1;
 			// printf("%s\n", (*tit)["location"].stringify().c_str());
 			// thnsTree.print(c);
 			++tit;

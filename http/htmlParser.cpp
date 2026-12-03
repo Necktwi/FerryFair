@@ -423,8 +423,9 @@ void HTML_::parse (const string& html) {
                node_to_process->type = (is_self_closing_by_slash || is_void) ? SELFCLOSING : NORML;
 
                if (node_to_process->type == NORML) {
-                  if(tag_name == "pre" || tag_name == "code") {
-                     state = IN_RAW_TEXT;
+                  if (tag_name == "textarea" || tag_name == "pre" ||
+							 tag_name == "code") {
+                     state= IN_RAW_TEXT;
                      raw_tag_to_close = tag_name;
                   }
                   stack.push_back(node_to_process);
