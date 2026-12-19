@@ -6,8 +6,29 @@
 		<base id="bas"/>
 		<script src="https://cdn.jsdelivr.net/npm/marked/lib/marked.umd.js">
 		</script>
+		<link rel="stylesheet"
+			href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.11.1/styles/github-dark.min.css"/>
+		<script
+			src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.11.1/highlight.min.js">
+		</script>
 		<script type="text/javascript" src="/js/core.js"></script>
 		<script type="text/javascript">
+			function renderMarkdown(markdown) {
+				document.body.innerHTML = marked.parse(markdown);
+				if (!window.hljs) return;
+				const aliases = {"c++": "cpp", "text": "plaintext"};
+				for (const block of document.querySelectorAll("pre code")) {
+					const label = Array.from(block.classList).find(
+						name => name.startsWith("language-"));
+					let language = label ? label.slice(9).toLowerCase() : "";
+					language = aliases[language] || language;
+					if (!language || !hljs.getLanguage(language)) continue;
+					block.classList.remove(label);
+					block.classList.add("language-" + language);
+					hljs.highlightElement(block);
+				}
+			}
+
 			var init = function () {
 				let url = "/"+window.location.search.substr(1);
 				if (url.endsWith(".md")) {
@@ -21,7 +42,7 @@
 						document.body.innerHTML= "Invalid URL!";
 						return;
 					}
-					document.body.innerHTML= marked.parse(pre.value);
+					renderMarkdown(pre.value);
 					return;
 				} else {
 					document.body.innerHTML= "Invalid URL!";
@@ -29,11 +50,7 @@
 				}
 				let f={};
 				f.postExpdtn= function (feed) {
-					//const sdc= new showdown.Converter();
-					//sdc.setOption('tables', true);
-					//sdc.setFlavor('github');
-					//document.body.innerHTML= sdc.makeHtml(feed.responseText);
-					document.body.innerHTML= marked.parse(feed.responseText);
+					renderMarkdown(feed.responseText);
 				}
 				let shuttle = new core.shuttle(url,f.content,f.postExpdtn,f);
 			}
@@ -63,7 +80,7 @@
 			}
 			pre {
 				margin: 1mm;
-				color: black;
+				color: #e6edf3;
 				overflow-x: scroll;
 			}
 			pre code {
@@ -71,7 +88,7 @@
 				overflow-x: auto;
 				max-width: calc(100vw-1cm);
 				width: fit-content;
-				background-color: seagreen;
+				background-color: #0d1117;
 				padding: 1mm;
 				border-radius: 1mm;
 			}
