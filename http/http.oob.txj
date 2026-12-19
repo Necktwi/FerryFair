@@ -34,6 +34,10 @@ vhosts: {
       rootdir: "../../WWW-development/",
 		redirect: "ferryfair.com"
    },
+   texject: {
+      rootdir: "../../Texject/",
+		index: "README.html"
+   },
    underconstruction: {
 		rootdir: "../../WWW-development/"
 	}

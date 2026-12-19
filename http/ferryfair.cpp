@@ -911,8 +911,9 @@ int ffSearch (
 	if (!noJs) {
 		mkHttpRes(ffHttp, reply);
 	} else {
+		ccp cgp= query["gp"];
 		mkHtmlThings(ffHttp, reply, pts, numThings, 1, srchStr,
-						 string((ccp)query["gp"]), true);
+						 string(cgp?cgp:""), true);
 	}
 	return -1;
 }
@@ -969,9 +970,11 @@ int ffPts (Txj_& payload, Txj_& rbsid, Txj_& reply, Txj_& ffHttp,
 	if (!noJs) {
 		mkHttpRes(ffHttp, reply);
 	} else {
+		ccp csrch= query["search"];
+		ccp cgp= query["gp"];
 		mkHtmlThings(ffHttp, reply, pts, numThings, dir,
-						 string((ccp)query["search"]),
-						 string((ccp)query["gp"]));
+						 string(csrch?csrch:""),
+						 string(cgp?cgp:""));
 	}
 	return -1;
 }
@@ -1806,7 +1809,7 @@ int ferryfair (Txj_& ffHttp) {
 		++path;
 	}
 	if ((path[0]== '.' && strstr(path, ".well-known/")!= path) ||
-		 strstr(path,"red")) {
+		 strstr(path,"red/")==path) {
 		flDbg(FL, "path: %s", path);
 		return 2;
 	}

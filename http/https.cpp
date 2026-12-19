@@ -791,13 +791,15 @@ int handleHttp (Txj_& ffHttp) {
 							  rhed);
 	}
 	string path((ccp)vhost["rootdir"]);
+	ccp vind= vhost["index"];
 	int plen= fpath.size;
-	int res= 0;
+	int res= 0; bool indreq= false;
 	if (plen>1 && ((plen= path.length()) || 1)) {
 		path+= ((ccp)fpath)+1;
 	} else {
 		mhArgs.cchCtrl= true;
-		path+= "index.html";
+		path+= vind? vind:"index.html";
+		indreq= true;
 	}
 	flInf(HL, "serving %s", path.c_str());
 	fs::path fspath(path);
@@ -806,7 +808,9 @@ int handleHttp (Txj_& ffHttp) {
 	if (res) {
 		if (res== 1) {
 			path= string((ccp)vhost["rootdir"]);
-			path+= "/index.html";
+			path+= "/";
+			path+= vind? vind:"index.html";
+			indreq= true;
 			fspath= fs::path(path);
 			goto serveIndex;
 		} else if (res== 2) {
@@ -815,7 +819,9 @@ int handleHttp (Txj_& ffHttp) {
 		return res;
 	}
 	if (fs::is_directory(fspath)) {
-		path+= "/index.html";
+		path+= "/";
+		path+= vind? vind:"index.html";
+		indreq= true;
 		fs::path fsindex(path);
 		if (fs::exists(fsindex)) {
 			fspath= fsindex;
@@ -861,9 +867,12 @@ int handleHttp (Txj_& ffHttp) {
 		flDbg(HL,"fspath: %s",fspath.c_str());
 		if (!fs::exists(fspath)) {
 			static ccp cfilestr= "/files";
-			if (!strstr(path.c_str(), cfilestr)) {
+			if (!indreq && !strstr(path.c_str(), cfilestr)) {
 				path.insert(plen-1, cfilestr);
 				fspath= fs::path(path);
+				if (fs::exists(fspath)) {
+					goto serveFile;
+				}
 			}
 			if (!mdHtml.tag.empty() && path.size() > 5 &&
 				 path.compare(path.size()-5, 5, ".html") == 0) {
@@ -873,18 +882,59 @@ int handleHttp (Txj_& ffHttp) {
 					HTML_* mdHtmlClone= mdHtml.cloneNode(true);
 					ifstream mdIn(fspath);
 					stringstream mdBuf;
-						mdBuf << mdIn.rdbuf();
-						string mdStr("<textarea style='display:none'>");
-						mdStr+= mdBuf.str()+"</textarea>";
-						HTML_* mdPre= new HTML_(mdStr.c_str());
-						auto bodies= mdHtmlClone->getElementsByTagName("body");
-						if (!bodies.empty()) {
-							bodies[0]->insertAdjacentElement("beforeEnd", *mdPre);
-						} else {
-							mdHtmlClone->insertAdjacentElement("beforeEnd", *mdPre);
+					mdBuf << mdIn.rdbuf();
+					string mdStr("<textarea style='display:none'>");
+					mdStr+= mdBuf.str()+"</textarea>";
+					HTML_* mdPre= new HTML_(mdStr.c_str());
+					auto bodies= mdHtmlClone->getElementsByTagName("body");
+					if (!bodies.empty()) {
+						bodies[0]->insertAdjacentElement("beforeEnd", *mdPre);
+					} else {
+						mdHtmlClone->insertAdjacentElement("beforeEnd", *mdPre);
+					}
+					auto appendHead = [&](HTML_* el) {
+						auto heads= mdHtmlClone->getElementsByTagName("head");
+						if (!heads.empty())
+							heads[0]->insertAdjacentElement("beforeEnd", *el);
+						else
+							mdHtmlClone->insertAdjacentElement(
+								"beforeEnd", *el);
+					};
+					static const char* imgExts[]= { ".png", ".svg", ".ico" };
+					size_t bestPos= string::npos;
+					bool isSvg= false;
+					for (const char* ext : imgExts) {
+						const char* p= mdStr.c_str();
+						while ((p= strcasestr(p, ext)) != nullptr) {
+							char next= p[4];
+							if (next == '\0' || strchr(" \t\r\n\"')>?#", next)) {
+								size_t pos= (size_t)(p - mdStr.c_str());
+								if (pos < bestPos) {
+									bestPos= pos;
+									isSvg= (ext[1] == 's');
+								}
+								break;
+							}
+							p+= 4;
 						}
-						static ccp kwMark= "### KeyWords";
-						size_t kwPos= mdStr.rfind(kwMark);
+					}
+					if (bestPos != string::npos) {
+						size_t start= mdStr.find_last_of("(\"'= \t\r\n<>", bestPos);
+						start= (start == string::npos) ? 0 : start + 1;
+						size_t end= mdStr.find_first_of("\"' \t\r\n)>", bestPos + 4);
+						if (end == string::npos) end= mdStr.size();
+						if (end > start) {
+							string imgUrl= mdStr.substr(start, end - start);
+							string linkStr= "<link rel=\"icon\" ";
+							if (isSvg)
+								linkStr+= "type=\"image/svg+xml\" ";
+							linkStr+= "href=\"" +
+								htmlEscape(imgUrl.c_str()) + "\"/>";
+							appendHead(new HTML_(linkStr.c_str()));
+						}
+					}
+					static ccp kwMark= "### KeyWords";
+					size_t kwPos= mdStr.rfind(kwMark);
 					if (kwPos != string::npos) {
 						kwPos+= strlen(kwMark);
 						size_t eol= mdStr.find('\n', kwPos);
@@ -905,13 +955,7 @@ int handleHttp (Txj_& ffHttp) {
 						if (!kws.empty()) {
 							string metaStr= "<meta name=\"keywords\" content=\""+
 								htmlEscape(kws.c_str())+"\"/>";
-							HTML_* metaKw= new HTML_(metaStr.c_str());
-							auto heads= mdHtmlClone->getElementsByTagName("head");
-							if (!heads.empty())
-								heads[0]->insertAdjacentElement("beforeEnd", *metaKw);
-							else
-								mdHtmlClone->insertAdjacentElement(
-									"beforeEnd", *metaKw);
+							appendHead(new HTML_(metaStr.c_str()));
 						}
 					}
 					int r= mkHttpRes(ffHttp, *mdHtmlClone);
@@ -1314,10 +1358,10 @@ int run () {
 	serveTmOtT.join();
 	return 0;
 }
+FF_LOG_TYPE	fflAllowedType= (FF_LOG_TYPE) (FFL_ERR | FFL_NOTICE | FFL_DEBUG |
+														 FFL_INFO | FFL_WARN);
+unsigned int fflAllowedBlks= (uint)(HL|FL);
 int main (int argc, char **argv) {
-	fflAllowedType= (FF_LOG_TYPE) (FFL_ERR | FFL_NOTICE | FFL_DEBUG |
-											 FFL_INFO | FFL_WARN);
-	fflAllowedBlks= (uint)(HL|FL);
 	setupOsslLocking();
 	cfg.init("file://http.oob.txj");
 	if (cfg["md"]) {
