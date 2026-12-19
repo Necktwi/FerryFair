@@ -7,7 +7,7 @@
 		<script src="https://cdn.jsdelivr.net/npm/marked/lib/marked.umd.js">
 		</script>
 		<link rel="stylesheet"
-			href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.11.1/styles/github-dark.min.css"/>
+			href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.11.1/styles/github.min.css"/>
 		<script
 			src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.11.1/highlight.min.js">
 		</script>
@@ -80,15 +80,16 @@
 			}
 			pre {
 				margin: 1mm;
-				color: #e6edf3;
+				color: #24292e;
 				overflow-x: scroll;
 			}
-			pre code {
+			pre code,
+			pre code.hljs {
 				display: block;
 				overflow-x: auto;
 				max-width: calc(100vw-1cm);
 				width: fit-content;
-				background-color: #0d1117;
+				background-color: seagreen;
 				padding: 1mm;
 				border-radius: 1mm;
 			}
